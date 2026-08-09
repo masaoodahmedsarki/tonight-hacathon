@@ -1,0 +1,93 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isAdmin() {
+      return isSignedIn() &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    function roleUnchanged() {
+      return !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role']);
+    }
+
+    function validUserCreate(data) {
+      return data.role == 'user'
+        && data.email == request.auth.token.email
+        && data.uid == request.auth.uid;
+    }
+
+    function canClaimAdmin() {
+      return exists(/databases/$(database)/documents/bootstrap/admin)
+        && get(/databases/$(database)/documents/bootstrap/admin).data.uid == request.auth.uid;
+    }
+
+    // ---- Users (profiles) ----
+    match /users/{uid} {
+      allow create: if isOwner(uid) && validUserCreate(request.resource.data);
+      allow update: if (isOwner(uid) && roleUnchanged())
+        || isAdmin()
+        || (isOwner(uid) && request.resource.data.role == 'admin' && canClaimAdmin());
+      allow read: if isOwner(uid) || isAdmin();
+      allow delete: if isOwner(uid) || isAdmin();
+
+      // User-owned subcollections: plans, progress, habits, chat, measurements
+      match /{subcollection}/{docId} {
+        allow read: if isOwner(uid) || isAdmin();
+        allow write: if isOwner(uid);
+      }
+    }
+
+    // ---- Bootstrap: first account becomes admin (claimed atomically) ----
+    match /bootstrap/{docId} {
+      allow read: if isSignedIn();
+      allow create: if isSignedIn() && request.resource.data.uid == request.auth.uid;
+      allow update, delete: if isAdmin();
+    }
+
+    // ---- Logs ----
+    match /aiLogs/{logId} {
+      allow create: if isSignedIn();
+      allow read: if isAdmin();
+    }
+
+    match /authEvents/{eventId} {
+      allow create: if isSignedIn();
+      allow read: if isAdmin();
+    }
+
+    match /adminLogs/{logId} {
+      allow create: if isAdmin();
+      allow read: if isAdmin();
+    }
+
+    // ---- Admin-controlled content ----
+    match /promptTemplates/{templateId} {
+      allow read: if isSignedIn();
+      allow create, update, delete: if isAdmin();
+    }
+
+    match /moderation/{modId} {
+      allow create: if isSignedIn() && request.resource.data.userId == request.auth.uid;
+      allow read, update, delete: if isAdmin();
+    }
+
+    match /reports/{reportId} {
+      allow create: if isSignedIn();
+      allow read, update, delete: if isAdmin();
+    }
+
+    // ---- Deny everything else ----
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
